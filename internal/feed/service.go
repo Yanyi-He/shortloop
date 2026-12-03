@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"sort"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -229,19 +230,25 @@ func (s *Service) sample(ctx context.Context, key string, n int, source string) 
 	return out, nil
 }
 
+// itemCF expands the viewer's recent positives through co-visitation lists, all in one
+// pipelined round trip.
 func (s *Service) itemCF(ctx context.Context, vk string) ([]Candidate, error) {
 	recent, err := s.Store.Recent(ctx, vk, 10)
 	if err != nil || len(recent) == 0 {
 		return nil, err
 	}
-	scores := map[string]float64{}
+	keys := make([]string, len(recent))
 	for i, seed := range recent {
-		z, err := s.Store.Top(ctx, "rec:cv:"+seed, 30)
-		if err != nil {
-			return nil, err
-		}
+		keys[i] = "rec:cv:" + seed
+	}
+	lists, err := s.Store.TopMany(ctx, keys, 30)
+	if err != nil {
+		return nil, err
+	}
+	scores := map[string]float64{}
+	for i, z := range lists {
 		for _, x := range z {
-			scores[x.Member.(string)] += x.Score / float64(1+i)
+			scores[x.Member.(string)] += x.Score / float64(1+i) // more recent seeds weigh more
 		}
 	}
 	out := make([]Candidate, 0, len(scores))
@@ -251,6 +258,7 @@ func (s *Service) itemCF(ctx context.Context, vk string) ([]Candidate, error) {
 	return out, nil
 }
 
+// interest recalls from the hot lists of the viewer's top three topics, in one round trip.
 func (s *Service) interest(ctx context.Context, p store.Profile) ([]Candidate, error) {
 	type kv struct {
 		c string
@@ -260,21 +268,23 @@ func (s *Service) interest(ctx context.Context, p store.Profile) ([]Candidate, e
 	for c, w := range p.Categories {
 		top = append(top, kv{c, w})
 	}
-	for i := 1; i < len(top); i++ {
-		for j := i; j > 0 && top[j].w > top[j-1].w; j-- {
-			top[j], top[j-1] = top[j-1], top[j]
-		}
+	sort.Slice(top, func(i, j int) bool { return top[i].w > top[j].w })
+	keys := []string{}
+	for i := 0; i < len(top) && i < 3; i++ {
+		keys = append(keys, store.CategoryKey("hot", top[i].c))
+	}
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	lists, err := s.Store.TopMany(ctx, keys, 40)
+	if err != nil {
+		return nil, err
 	}
 	var out []Candidate
-	for i, t := range top {
-		if i == 3 {
-			break
+	for i, z := range lists {
+		for _, x := range z {
+			out = append(out, Candidate{ID: x.Member.(string), Source: "interest", Recall: x.Score / float64(1+i)})
 		}
-		z, err := s.fromZ(ctx, store.CategoryKey("hot", t.c), 40, "interest")
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, z...)
 	}
 	return out, nil
 }

@@ -63,6 +63,7 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
       KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
+      KAFKA_LOG_DIRS: /var/lib/kafka/data   # on the named volume, not the container layer
     ports: ["127.0.0.1:19092:19092"]
     volumes: ["kafka:/var/lib/kafka/data"]
     healthcheck:
@@ -79,6 +80,10 @@ services:
       - |
         for t in sl.video.jobs.v1 sl.video.lifecycle.v1 sl.video.deadletter.v1 sl.interaction.v1 sl.client.events.v1 sl.feed.impressions.v1; do
           /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic $$t --partitions 6 --replication-factor 1 --config retention.ms=604800000
+        done
+        # Local only: the high-volume logs keep 6 h / 256 MB per partition so a laptop disk survives load tests.
+        for t in sl.feed.impressions.v1 sl.client.events.v1; do
+          /opt/kafka/bin/kafka-configs.sh --bootstrap-server kafka:9092 --alter --entity-type topics --entity-name $$t --add-config retention.ms=21600000,retention.bytes=268435456
         done
 
   # S3-compatible object storage (SeaweedFS). Production uses S3, TOS or GCS through the same API.

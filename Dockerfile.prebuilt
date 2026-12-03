@@ -1,0 +1,5 @@
+# Fast local images from binaries cross-compiled on the host (`make images-local`).
+FROM alpine:3.22 AS service
+RUN apk add --no-cache ca-certificates tzdata && adduser -D -u 10001 app
+COPY bin/linux/ /usr/local/bin/
+USER 10001

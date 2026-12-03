@@ -338,6 +338,23 @@ func (s *Store) Top(ctx context.Context, key string, n int64) ([]redis.Z, error)
 // Sample returns n members from a random window of a sorted set. ZRANDMEMBER with a count
 // measured 10–16 ms on 5,000-member pools (it blocks single-threaded Redis); a random-offset
 // ZRANGE is O(log N + n) and still spreads exposure across the pool over requests.
+// TopMany reads the top n of several sorted sets in one pipeline.
+func (s *Store) TopMany(ctx context.Context, keys []string, n int64) ([][]redis.Z, error) {
+	pipe := s.R.Pipeline()
+	cmds := make([]*redis.ZSliceCmd, len(keys))
+	for i, k := range keys {
+		cmds[i] = pipe.ZRevRangeWithScores(ctx, k, 0, n-1)
+	}
+	if _, err := pipe.Exec(ctx); err != nil && !errors.Is(err, redis.Nil) {
+		return nil, err
+	}
+	out := make([][]redis.Z, len(keys))
+	for i, c := range cmds {
+		out[i] = c.Val()
+	}
+	return out, nil
+}
+
 func (s *Store) Sample(ctx context.Context, key string, n int) ([]string, error) {
 	size, err := s.R.ZCard(ctx, key).Result()
 	if err != nil || size == 0 {

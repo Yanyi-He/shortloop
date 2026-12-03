@@ -1,4 +1,4 @@
 .git
-bin
 deploy/data
 *.test
+testdata

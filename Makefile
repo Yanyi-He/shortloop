@@ -1,4 +1,4 @@
-.PHONY: gen build test test-integration up down smoke clip lint samples
+.PHONY: gen build test test-integration up down smoke clip lint samples images-local
 
 gen:              ## regenerate Kitex code from the Thrift IDL
 	for f in base video interaction feed; do kitex -module github.com/Yanyi-He/shortloop idl/$$f.thrift; done
@@ -14,6 +14,13 @@ test-integration: ## needs `make up` (MySQL on 127.0.0.1:13306)
 
 up:
 	docker compose -f deploy/compose.yaml up -d --build
+
+images-local:     ## fast dev images: cross-compile on the host, package with Dockerfile.prebuilt
+	mkdir -p bin/linux
+	GOOS=linux GOARCH=$$(go env GOARCH) CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/linux/ ./cmd/...
+	docker build -q -f Dockerfile.prebuilt --target service -t shortloop-prebuilt:latest .
+	for s in feed gateway streamer video interaction; do docker tag shortloop-prebuilt:latest shortloop-$$s:latest; done
+	docker compose -f deploy/compose.yaml up -d --no-build feed gateway streamer video interaction
 
 down:
 	docker compose -f deploy/compose.yaml down

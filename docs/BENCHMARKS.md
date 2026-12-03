@@ -47,7 +47,35 @@ personalisation would see its favourite topic about 25% of the time.
 
 Results: see `bench/run-engage-10m.txt` and the summary below.
 
-RESULTS_PLACEHOLDER
+### Run 1: before optimisation (closed loop, 100 workers, no think time)
+
+```
+min  req/s   p50     p95     p99     err%   fav-topic%  complete%  like%
+  1     217  316.2ms  823.4ms  1.3657s   0.00       24.9       25.6    2.8
+  2     142  440.2ms  1.2665s  2.3361s   0.61       25.1       25.7    2.9
+  3      69  652.4ms  1.9368s  3.5441s   8.61       26.3       25.9    3.0
+  4      58  886.5ms  2.6884s  3.1016s  15.16       25.9       26.0    2.9
+  5      88  569.8ms  1.7976s  2.6686s   7.25       25.3       26.2    2.9
+  6      36  988.5ms  2.7546s  3.5375s  17.68       24.9       25.3    3.2
+  7      37  1.4393s  3.0479s  3.7579s  30.28       25.6       25.7    3.3
+  8      25  2.0339s  3.9966s  4.1896s  75.73       25.8       26.4    2.5
+done: 42665 sessions
+```
+
+Throughput fell and errors reached 75% by minute 8. No personalisation was learned (favourite
+topic stayed at ~25%). Diagnosis from service metrics and the Redis slow log:
+
+| Bottleneck | Evidence | Fix | After |
+| --- | --- | --- | --- |
+| Stream processor: one Kafka commit and several sequential Redis calls per message | joiner 4,213 messages in ~6 min (~12/s) at 7% CPU; Kafka 229% CPU; 313 training samples | micro-batches of ≤500 messages / 200 ms, constant number of pipelined Redis round trips, one commit per batch | ~7,100 msg/s; 20.9k samples in 2 min |
+| Reconnect storm | `dial tcp: lookup redis: i/o timeout` in gateway/feed logs; 300 ms Redis read timeout closed connections under load | 1 s read timeout, pool sized for pipelines; recall budget enforced in the app instead of via Redis deadlines | no dial errors |
+| `ZRANDMEMBER key 30` on 5,000-member pools | slow log: 10–16 ms per call, twice per request, blocking single-threaded Redis | random-offset `ZRANGE` slice | not in slow log |
+| Seen filter: ~1,600 `BITFIELD` sub-commands per request | `cmdstat_bitfield` 600 µs/call, largest Redis CPU consumer | `GET` the day bitmaps (16 KB) and test bits in Go | 3 `GET`s per request |
+| Docker VM disk full | Kafka `Error processing append operation`; all event writes 503 | trimmed build cache; local retention caps on high-volume topics | — |
+
+Idle feed latency after the Redis fixes: p50 16 ms, p90 40 ms (30 sequential requests).
+
+RESULTS_AFTER
 
 ## 4. Offline ranker evaluation (KuaiRand)
 
