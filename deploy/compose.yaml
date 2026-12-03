@@ -1,0 +1,185 @@
+# Local full stack. Single-node infrastructure for development and integration tests;
+# see docs/DEPLOY.md for the production topology.
+name: shortloop
+
+x-env: &env
+  MYSQL_ADDR: mysql:3306
+  MYSQL_USER: shortloop
+  MYSQL_PASSWORD: shortloop-dev
+  REDIS_ADDRS: redis:6379
+  KAFKA_BROKERS: kafka:9092
+  S3_ENDPOINT: http://objects:9000
+  S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-http://localhost:19000}
+  S3_BUCKET: shortloop
+  S3_CREATE_BUCKET: "true"
+  S3_ACCESS_KEY: shortloop-local
+  S3_SECRET_KEY: shortloop-local-secret
+  CURSOR_SECRET: local-cursor-secret-change-me-in-production
+  VIDEO_ADDR: video:8801
+  INTERACTION_ADDR: interaction:8802
+  FEED_ADDR: feed:8803
+  OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+
+x-service: &service
+  build: {context: .., target: service}
+  restart: on-failure
+  environment: *env
+
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: shortloop-root-dev
+    command: ["--innodb-lock-wait-timeout=5", "--max-connections=500"]
+    volumes: ["./mysql/init.sql:/docker-entrypoint-initdb.d/init.sql:ro", "mysql:/var/lib/mysql"]
+    ports: ["127.0.0.1:13306:3306"]
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-pshortloop-root-dev"]
+      interval: 3s
+      retries: 40
+
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "512mb", "--maxmemory-policy", "noeviction"]
+    ports: ["127.0.0.1:16379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      retries: 20
+
+  kafka:
+    image: apache/kafka:4.1.2
+    environment:
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:19092
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://localhost:19092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
+    ports: ["127.0.0.1:19092:19092"]
+    volumes: ["kafka:/var/lib/kafka/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list >/dev/null"]
+      interval: 5s
+      retries: 40
+      start_period: 15s
+
+  topics:
+    image: apache/kafka:4.1.2
+    depends_on: {kafka: {condition: service_healthy}}
+    entrypoint: ["/bin/bash", "-ec"]
+    command:
+      - |
+        for t in sl.video.jobs.v1 sl.video.lifecycle.v1 sl.video.deadletter.v1 sl.interaction.v1 sl.client.events.v1 sl.feed.impressions.v1; do
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic $$t --partitions 6 --replication-factor 1 --config retention.ms=604800000
+        done
+
+  # S3-compatible object storage (SeaweedFS). Production uses S3, TOS or GCS through the same API.
+  objects:
+    image: chrislusf/seaweedfs:3.97
+    command: ["server", "-dir=/data", "-s3", "-s3.port=9000", "-s3.config=/etc/seaweedfs/s3.json",
+              "-s3.allowedOrigins=${CORS_ORIGINS:-http://localhost:3000}", "-master.volumeSizeLimitMB=1024", "-volume.max=0"]
+    volumes: ["./seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro", "objects:/data"]
+    ports: ["127.0.0.1:19000:9000"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9000/status || wget -q -S -O /dev/null http://127.0.0.1:9000/ 2>&1 | grep -q HTTP"]
+      interval: 3s
+      retries: 30
+
+  video:
+    <<: *service
+    command: ["video"]
+    depends_on:
+      mysql: {condition: service_healthy}
+      topics: {condition: service_completed_successfully}
+      objects: {condition: service_healthy}
+
+  interaction:
+    <<: *service
+    command: ["interaction"]
+    depends_on:
+      mysql: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      topics: {condition: service_completed_successfully}
+
+  feed:
+    <<: *service
+    command: ["feed"]
+    depends_on:
+      redis: {condition: service_healthy}
+      topics: {condition: service_completed_successfully}
+
+  streamer:
+    <<: *service
+    command: ["streamer"]
+    environment:
+      <<: *env
+      JOIN_WINDOW: ${JOIN_WINDOW:-3m}
+    depends_on:
+      redis: {condition: service_healthy}
+      topics: {condition: service_completed_successfully}
+
+  gateway:
+    <<: *service
+    command: ["gateway"]
+    environment:
+      <<: *env
+      AUTH_HS256_SECRET: ${SHORTLOOP_AUTH_SECRET:-local-only-shortloop-delegation-secret-32b}
+      AUTH_ISSUER: coan
+      AUTH_AUDIENCE: shortloop
+    ports: ["127.0.0.1:18080:8080"]
+    depends_on: [video, interaction, feed]
+
+  worker:
+    build: {context: .., target: worker}
+    restart: on-failure
+    environment:
+      <<: *env
+      WORKER_CONCURRENCY: "2"
+      WORKER_HEVC: ${WORKER_HEVC:-false}
+      SCRATCH_DIR: /work
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/work:uid=10001,gid=10001,mode=0700,size=1g", "/tmp:uid=10001,gid=10001,mode=0700,size=16m"]
+    mem_limit: 1536m
+    cpus: 2
+    depends_on: [video]
+
+  # --- optional: docker compose --profile analytics --profile observability up ---
+  clickhouse:
+    profiles: [analytics]
+    image: clickhouse/clickhouse-server:25.8
+    environment:
+      CLICKHOUSE_DB: shortloop
+      CLICKHOUSE_USER: shortloop
+      CLICKHOUSE_PASSWORD: shortloop-dev
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    volumes: ["./clickhouse/init.sql:/docker-entrypoint-initdb.d/init.sql:ro", "clickhouse:/var/lib/clickhouse"]
+    ports: ["127.0.0.1:18123:8123"]
+    depends_on: {topics: {condition: service_completed_successfully}}
+
+  jaeger:
+    profiles: [observability]
+    image: jaegertracing/all-in-one:1.73.0
+    environment: {COLLECTOR_OTLP_ENABLED: "true"}
+    ports: ["127.0.0.1:16686:16686"]
+
+  prometheus:
+    profiles: [observability]
+    image: prom/prometheus:v3.5.0
+    volumes: ["./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    ports: ["127.0.0.1:19090:9090"]
+
+volumes:
+  mysql:
+  kafka:
+  objects:
+  clickhouse:

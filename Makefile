@@ -1,0 +1,32 @@
+.PHONY: gen build test test-integration up down smoke clip lint
+
+gen:              ## regenerate Kitex code from the Thrift IDL
+	for f in base video interaction feed; do kitex -module github.com/Yanyi-He/shortloop idl/$$f.thrift; done
+
+build:
+	go build ./...
+
+test:             ## unit tests with the race detector
+	go test -race ./...
+
+test-integration: ## needs `make up` (MySQL on 127.0.0.1:13306)
+	go test -race -tags integration -count=1 ./...
+
+up:
+	docker compose -f deploy/compose.yaml up -d --build
+
+down:
+	docker compose -f deploy/compose.yaml down
+
+clip:             ## synthetic 8 s vertical clip for the smoke test
+	mkdir -p testdata
+	docker run --rm --entrypoint ffmpeg -u 0 -v "$(CURDIR)/testdata:/out" shortloop-worker -v error \
+	  -f lavfi -i testsrc2=duration=8:size=720x1280:rate=30 -f lavfi -i sine=frequency=440:duration=8 \
+	  -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest -y /out/clip-vertical.mp4
+
+smoke: clip       ## end-to-end check through the public API
+	go run ./cmd/smoke
+
+lint:
+	go vet ./...
+	@test -z "$$(gofmt -l cmd internal)" || (gofmt -l cmd internal; exit 1)

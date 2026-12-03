@@ -1,0 +1,9 @@
+{
+  "identities": [
+    {
+      "name": "shortloop",
+      "credentials": [{"accessKey": "shortloop-local", "secretKey": "shortloop-local-secret"}],
+      "actions": ["Admin", "Read", "Write", "List", "Tagging"]
+    }
+  ]
+}

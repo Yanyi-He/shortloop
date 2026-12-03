@@ -1,0 +1,6 @@
+global:
+  scrape_interval: 10s
+scrape_configs:
+  - job_name: shortloop
+    static_configs:
+      - targets: ["gateway:9100", "video:9101", "interaction:9102", "feed:9103", "streamer:9104", "worker:9105"]
