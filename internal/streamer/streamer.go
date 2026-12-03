@@ -5,8 +5,10 @@
 //   - joiner:   impressions ⋈ client events (co-partitioned by viewer) → training samples,
 //     viewer profiles, video stats, itemCF; trains the online model and publishes snapshots
 //
-// In a larger deployment the joiner is the piece you would move to Flink keyed state; it is
-// written so the state per key is small and the join window is explicit.
+// Consumers work in micro-batches (up to 500 messages or 200 ms): each batch is applied in a
+// constant number of pipelined Redis round trips and committed with one offset commit. In a
+// larger deployment the joiner is the piece you would move to Flink keyed state; it is written
+// so per-key state is small and the join window is explicit.
 package streamer
 
 import (
@@ -42,6 +44,7 @@ type MessageReader interface {
 
 type Streamer struct {
 	Store     *store.Store
+	Meta      *store.MetaCache
 	Counters  *interaction.Counters
 	Followers Followers
 	Learner   *model.Learner
@@ -50,6 +53,7 @@ type Streamer struct {
 	Window    time.Duration // how long an impression waits for engagement
 
 	Processed *prometheus.CounterVec
+	BatchSize *prometheus.HistogramVec
 	OnlineAUC *prometheus.GaugeVec
 	Samples   prometheus.Counter
 
@@ -66,16 +70,21 @@ type joined struct {
 	deadline time.Time
 }
 
-const maxPending = 500_000
+const (
+	maxPending = 500_000
+	MaxBatch   = 500
+	BatchWait  = 200 * time.Millisecond
+)
 
 func joinKey(viewer, request, video string) string { return viewer + "|" + request + "|" + video }
 
-// Consume runs handle for each message and commits only after it succeeds. A handler error
-// pauses the partition with backoff instead of skipping the message.
-func Consume(ctx context.Context, name string, r MessageReader, processed *prometheus.CounterVec, handle func(context.Context, kafka.Message) error) {
+// Consume reads micro-batches and commits each only after handle succeeds. A failing batch is
+// retried with backoff; after five attempts it is logged and skipped so one poison record
+// cannot stall a partition forever (downstream state is repaired by reconciliation).
+func Consume(ctx context.Context, name string, r MessageReader, s *Streamer, handle func(context.Context, []kafka.Message) error) {
 	defer r.Close()
 	for ctx.Err() == nil {
-		msg, err := r.FetchMessage(ctx)
+		first, err := r.FetchMessage(ctx)
 		if err != nil {
 			if ctx.Err() == nil {
 				slog.Warn("fetch failed", "consumer", name, "error", err.Error())
@@ -83,23 +92,32 @@ func Consume(ctx context.Context, name string, r MessageReader, processed *prome
 			}
 			continue
 		}
+		batch := []kafka.Message{first}
+		deadline := time.Now().Add(BatchWait)
+		for len(batch) < MaxBatch {
+			c, cancel := context.WithDeadline(ctx, deadline)
+			m, err := r.FetchMessage(c)
+			cancel()
+			if err != nil {
+				break
+			}
+			batch = append(batch, m)
+		}
 		for attempt := 0; ctx.Err() == nil; attempt++ {
-			if err = handle(ctx, msg); err == nil {
+			if err = handle(ctx, batch); err == nil {
 				break
 			}
 			if attempt >= 5 {
-				// Poison or persistently failing: log and move on so one bad record cannot stall
-				// the partition forever. Downstream state is repaired by reconciliation.
-				slog.Error("message skipped after retries", "consumer", name, "topic", msg.Topic, "partition", msg.Partition,
-					"offset", msg.Offset, "error", err.Error())
+				slog.Error("batch skipped after retries", "consumer", name, "size", len(batch), "error", err.Error())
 				break
 			}
 			time.Sleep(time.Duration(100<<attempt) * time.Millisecond)
 		}
-		if processed != nil {
-			processed.WithLabelValues(name).Inc()
+		if s != nil && s.Processed != nil {
+			s.Processed.WithLabelValues(name).Add(float64(len(batch)))
+			s.BatchSize.WithLabelValues(name).Observe(float64(len(batch)))
 		}
-		if err := r.CommitMessages(ctx, msg); err != nil && ctx.Err() == nil {
+		if err := r.CommitMessages(ctx, batch...); err != nil && ctx.Err() == nil {
 			slog.Warn("commit failed", "consumer", name, "error", err.Error())
 		}
 	}
@@ -113,60 +131,86 @@ func decode(msg kafka.Message) (outbox.Envelope, error) {
 	return env, nil
 }
 
-// HandleInteraction maintains like/comment counters and like-driven video stats.
-func (s *Streamer) HandleInteraction(ctx context.Context, msg kafka.Message) error {
-	env, err := decode(msg)
-	if err != nil {
-		return nil // malformed: nothing to retry
-	}
-	var d struct {
-		VideoID string `json:"video_id"`
-		Delta   int64  `json:"delta"`
-	}
-	if json.Unmarshal(env.Data, &d) != nil || d.VideoID == "" {
-		return nil
-	}
-	switch env.EventType {
-	case "like.set", "like.unset":
-		fresh, err := s.Counters.Apply(ctx, env.EventID, d.VideoID, "likes", d.Delta)
-		if err != nil || !fresh {
-			return err
+// HandleInteractions maintains like/comment counters and like-driven video stats.
+func (s *Streamer) HandleInteractions(ctx context.Context, msgs []kafka.Message) error {
+	var deltas []interaction.Delta
+	for _, msg := range msgs {
+		env, err := decode(msg)
+		if err != nil {
+			continue
 		}
-		meta, _ := s.Store.Meta(ctx, []string{d.VideoID})
-		return s.Store.RecordEngagement(ctx, d.VideoID, meta[d.VideoID].Category, 0, 0, float64(d.Delta), 0)
-	case "comment.added", "comment.removed":
-		_, err := s.Counters.Apply(ctx, env.EventID, d.VideoID, "comments", d.Delta)
+		var d struct {
+			VideoID string `json:"video_id"`
+			Delta   int64  `json:"delta"`
+		}
+		if json.Unmarshal(env.Data, &d) != nil || d.VideoID == "" {
+			continue
+		}
+		switch env.EventType {
+		case "like.set", "like.unset":
+			deltas = append(deltas, interaction.Delta{EventID: env.EventID, VideoID: d.VideoID, Field: "likes", Delta: d.Delta})
+		case "comment.added", "comment.removed":
+			deltas = append(deltas, interaction.Delta{EventID: env.EventID, VideoID: d.VideoID, Field: "comments", Delta: d.Delta})
+		}
+	}
+	fresh, err := s.Counters.ApplyBatch(ctx, deltas)
+	if err != nil {
 		return err
 	}
-	return nil
+	var ids []string
+	for i, d := range deltas {
+		if fresh[i] && d.Field == "likes" {
+			ids = append(ids, d.VideoID)
+		}
+	}
+	meta, err := s.Meta.Get(ctx, ids)
+	if err != nil {
+		return err
+	}
+	var eng []store.Engagement
+	for i, d := range deltas {
+		if fresh[i] && d.Field == "likes" {
+			eng = append(eng, store.Engagement{Video: d.VideoID, Category: meta[d.VideoID].Category, Likes: float64(d.Delta)})
+		}
+	}
+	return s.Store.RecordEngagements(ctx, eng)
 }
 
-// HandleLifecycle keeps recall indexes in step with publication state.
-func (s *Streamer) HandleLifecycle(ctx context.Context, msg kafka.Message) error {
-	env, err := decode(msg)
-	if err != nil {
-		return nil
-	}
-	var d struct {
-		VideoID       string `json:"video_id"`
-		CreatorID     int64  `json:"creator_id"`
-		Category      string `json:"category"`
-		Language      string `json:"language"`
-		DurationMS    int64  `json:"duration_ms"`
-		PublishedAtMS int64  `json:"published_at_ms"`
-	}
-	if json.Unmarshal(env.Data, &d) != nil || d.VideoID == "" {
-		return nil
-	}
-	switch env.EventType {
-	case "video.published":
-		if err := s.Store.Publish(ctx, store.Meta{ID: d.VideoID, CreatorID: d.CreatorID, Category: d.Category, Language: d.Language,
-			DurationMS: d.DurationMS, PublishedMS: d.PublishedAtMS}); err != nil {
-			return err
+// HandleLifecycle keeps recall indexes in step with publication state (low volume).
+func (s *Streamer) HandleLifecycle(ctx context.Context, msgs []kafka.Message) error {
+	for _, msg := range msgs {
+		env, err := decode(msg)
+		if err != nil {
+			continue
 		}
-		return s.fanout(ctx, d.CreatorID, d.VideoID, d.PublishedAtMS)
-	case "video.unpublished", "video.remove", "video.withdraw":
-		return s.Store.Unpublish(ctx, d.VideoID)
+		var d struct {
+			VideoID       string `json:"video_id"`
+			CreatorID     int64  `json:"creator_id"`
+			Category      string `json:"category"`
+			Language      string `json:"language"`
+			DurationMS    int64  `json:"duration_ms"`
+			PublishedAtMS int64  `json:"published_at_ms"`
+		}
+		if json.Unmarshal(env.Data, &d) != nil || d.VideoID == "" {
+			continue
+		}
+		switch env.EventType {
+		case "video.published":
+			if err := s.Store.Publish(ctx, store.Meta{ID: d.VideoID, CreatorID: d.CreatorID, Category: d.Category, Language: d.Language,
+				DurationMS: d.DurationMS, PublishedMS: d.PublishedAtMS}); err != nil {
+				return err
+			}
+			if err := s.fanout(ctx, d.CreatorID, d.VideoID, d.PublishedAtMS); err != nil {
+				return err
+			}
+		case "video.unpublished", "video.remove", "video.withdraw":
+			if s.Meta != nil {
+				s.Meta.Forget(d.VideoID)
+			}
+			if err := s.Store.Unpublish(ctx, d.VideoID); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -199,96 +243,117 @@ func (s *Streamer) fanout(ctx context.Context, creator int64, video string, publ
 	}
 }
 
-// HandleJoin consumes both impressions and client events from one co-partitioned reader.
-func (s *Streamer) HandleJoin(ctx context.Context, msg kafka.Message) error {
-	switch msg.Topic {
-	case impressionsTopic:
-		var imp events.Impression
-		if json.Unmarshal(msg.Value, &imp) != nil || imp.VideoID == "" {
-			return nil
-		}
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if s.pending == nil {
-			s.pending = map[string]*joined{}
-		}
-		k := joinKey(imp.ViewerKey, imp.RequestID, imp.VideoID)
-		if _, ok := s.pending[k]; !ok {
-			s.order = append(s.order, k)
-		}
-		s.pending[k] = &joined{imp: imp, deadline: time.UnixMilli(imp.ServedAtMS).Add(s.Window)}
-		for len(s.pending) > maxPending && len(s.order) > 0 { // bound memory under bursts
-			delete(s.pending, s.order[0])
-			s.order = s.order[1:]
-		}
-		return nil
-	case eventsTopic:
-		var ev events.ClientEvent
-		if json.Unmarshal(msg.Value, &ev) != nil || ev.VideoID == "" || ev.ViewerKey == "" {
-			return nil
-		}
-		return s.applyEvent(ctx, ev)
+// HandleJoin consumes impressions and client events from one co-partitioned reader.
+func (s *Streamer) HandleJoin(ctx context.Context, msgs []kafka.Message) error {
+	var evs []events.ClientEvent
+	s.mu.Lock()
+	if s.pending == nil {
+		s.pending = map[string]*joined{}
 	}
-	return nil
+	for _, msg := range msgs {
+		switch msg.Topic {
+		case impressionsTopic:
+			var imp events.Impression
+			if json.Unmarshal(msg.Value, &imp) != nil || imp.VideoID == "" {
+				continue
+			}
+			k := joinKey(imp.ViewerKey, imp.RequestID, imp.VideoID)
+			if _, ok := s.pending[k]; !ok {
+				s.order = append(s.order, k)
+			}
+			s.pending[k] = &joined{imp: imp, deadline: time.UnixMilli(imp.ServedAtMS).Add(s.Window)}
+		case eventsTopic:
+			var ev events.ClientEvent
+			if json.Unmarshal(msg.Value, &ev) == nil && ev.VideoID != "" && ev.ViewerKey != "" && ev.EventID != "" {
+				evs = append(evs, ev)
+			}
+		}
+	}
+	for len(s.pending) > maxPending && len(s.order) > 0 { // bound memory under bursts
+		delete(s.pending, s.order[0])
+		s.order = s.order[1:]
+	}
+	s.mu.Unlock()
+	return s.applyEvents(ctx, evs)
 }
 
-func (s *Streamer) applyEvent(ctx context.Context, ev events.ClientEvent) error {
-	if fresh, err := s.Counters.Redis.SetNX(ctx, "evt:c:"+ev.EventID, 1, 48*time.Hour).Result(); err != nil || !fresh {
-		return err // duplicate client event (retries, Kafka redelivery)
+func (s *Streamer) applyEvents(ctx context.Context, evs []events.ClientEvent) error {
+	if len(evs) == 0 {
+		return nil
 	}
-	meta, err := s.Store.Meta(ctx, []string{ev.VideoID})
+	ids := make([]string, len(evs))
+	for i, ev := range evs {
+		ids[i] = ev.EventID
+	}
+	fresh, err := s.Store.SeenOnce(ctx, "evt:c:", ids, 48*time.Hour) // duplicates: client retries, redelivery
 	if err != nil {
 		return err
 	}
-	m, ok := meta[ev.VideoID]
-	if !ok {
-		return nil // not (or no longer) published
+	videos := make([]string, 0, len(evs))
+	for _, ev := range evs {
+		videos = append(videos, ev.VideoID)
 	}
-	now := time.UnixMilli(ev.ReceivedAtMS)
-	finished := ev.Kind == "complete" || (ev.DurationMS > 0 && ev.WatchedMS >= ev.DurationMS*9/10 && ev.Kind != "play")
-
+	meta, err := s.Meta.Get(ctx, videos)
+	if err != nil {
+		return err
+	}
+	var eng []store.Engagement
+	var played []string
+	var positives []store.Positive
 	s.mu.Lock()
-	j := s.pending[joinKey(ev.ViewerKey, ev.RequestID, ev.VideoID)]
-	if j != nil {
+	for i, ev := range evs {
+		m, ok := meta[ev.VideoID]
+		if !fresh[i] || !ok {
+			continue
+		}
+		finished := ev.Kind == "complete" || (ev.DurationMS > 0 && ev.WatchedMS >= ev.DurationMS*9/10 && ev.Kind != "play")
+		if j := s.pending[joinKey(ev.ViewerKey, ev.RequestID, ev.VideoID)]; j != nil {
+			switch {
+			case ev.Kind == "play":
+				j.exposed = true
+			case finished:
+				j.exposed, j.labels[model.TaskFinish] = true, 1
+			case ev.Kind == "like":
+				j.exposed, j.labels[model.TaskLike] = true, 1
+			case ev.Kind == "follow":
+				j.exposed, j.labels[model.TaskFollow] = true, 1
+			}
+		}
 		switch {
 		case ev.Kind == "play":
-			j.exposed = true
+			eng = append(eng, store.Engagement{Video: ev.VideoID, Category: m.Category, Plays: 1})
+			played = append(played, ev.VideoID)
 		case finished:
-			j.exposed, j.labels[model.TaskFinish] = true, 1
+			eng = append(eng, store.Engagement{Video: ev.VideoID, Category: m.Category, Finishes: 1, WatchMS: float64(ev.WatchedMS)})
+			positives = append(positives, store.Positive{Viewer: ev.ViewerKey, Video: ev.VideoID, Category: m.Category, Creator: m.CreatorID, Weight: 1, CoVisit: true})
 		case ev.Kind == "like":
-			j.exposed, j.labels[model.TaskLike] = true, 1
+			positives = append(positives, store.Positive{Viewer: ev.ViewerKey, Video: ev.VideoID, Category: m.Category, Creator: m.CreatorID, Weight: 2, CoVisit: true})
 		case ev.Kind == "follow":
-			j.exposed, j.labels[model.TaskFollow] = true, 1
+			positives = append(positives, store.Positive{Viewer: ev.ViewerKey, Video: ev.VideoID, Category: m.Category, Creator: m.CreatorID, Weight: 3})
+		case ev.Kind == "pause" && ev.WatchedMS > 0:
+			eng = append(eng, store.Engagement{Video: ev.VideoID, Category: m.Category, WatchMS: float64(ev.WatchedMS)})
 		}
 	}
 	s.mu.Unlock()
-
-	switch {
-	case ev.Kind == "play":
-		if err := s.Store.RecordEngagement(ctx, ev.VideoID, m.Category, 1, 0, 0, 0); err != nil {
-			return err
-		}
-		_, err := s.Store.AdvancePools(ctx, ev.VideoID, s.Pools)
+	if err = s.Store.RecordEngagements(ctx, eng); err != nil {
 		return err
-	case finished:
-		if err := s.Store.RecordEngagement(ctx, ev.VideoID, m.Category, 0, 1, 0, float64(ev.WatchedMS)); err != nil {
-			return err
-		}
-		if err := s.Store.CoVisit(ctx, ev.ViewerKey, ev.VideoID); err != nil {
-			return err
-		}
-		return s.Store.Reinforce(ctx, ev.ViewerKey, m.Category, m.CreatorID, 1, ev.VideoID, now)
-	case ev.Kind == "like":
-		if err := s.Store.CoVisit(ctx, ev.ViewerKey, ev.VideoID); err != nil {
-			return err
-		}
-		return s.Store.Reinforce(ctx, ev.ViewerKey, m.Category, m.CreatorID, 2, ev.VideoID, now)
-	case ev.Kind == "follow":
-		return s.Store.Reinforce(ctx, ev.ViewerKey, m.Category, m.CreatorID, 3, "", now)
-	case ev.Kind == "pause" && ev.WatchedMS > 0:
-		return s.Store.RecordEngagement(ctx, ev.VideoID, m.Category, 0, 0, 0, float64(ev.WatchedMS))
 	}
-	return nil
+	if err = s.Store.AdvancePoolsBatch(ctx, dedupe(played), s.Pools); err != nil {
+		return err
+	}
+	return s.Store.ApplyPositives(ctx, positives, time.Now())
+}
+
+func dedupe(ids []string) []string {
+	seen := map[string]bool{}
+	out := ids[:0:0]
+	for _, id := range ids {
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // FlushJoins emits training samples for impressions whose window has closed. Impressions the

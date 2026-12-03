@@ -35,6 +35,7 @@ func main() {
 	learner := model.NewLearner(model.DefaultParams())
 	s := &streamer.Streamer{
 		Store:     st,
+		Meta:      &store.MetaCache{Store: st, TTL: 10 * time.Minute, Max: 200_000},
 		Counters:  &interaction.Counters{Redis: redis},
 		Followers: clients.Interaction("streamer"),
 		Learner:   learner,
@@ -42,6 +43,7 @@ func main() {
 		FanoutMax: int64(config.Int("FANOUT_MAX_FOLLOWERS", 2000)),
 		Window:    config.Duration("JOIN_WINDOW", 3*time.Minute),
 		Processed: obs.Counter("stream_messages_total", "Messages processed per consumer", "consumer"),
+		BatchSize: obs.Histogram("stream_batch_size", "Messages per micro-batch", []float64{1, 10, 50, 100, 250, 500}, "consumer"),
 		OnlineAUC: obs.GaugeVec("online_auc", "Rolling progressive-validation AUC per task", "task"),
 		Samples:   obs.Counter("training_samples_total", "Joined samples trained on").WithLabelValues(),
 	}
@@ -50,10 +52,10 @@ func main() {
 		slog.Warn("topic check failed", "error", err.Error())
 	}
 	if slices.Contains(roles, "counters") {
-		go streamer.Consume(ctx, "counters", mq.Reader("sl-counters", mq.TopicInteraction), s.Processed, s.HandleInteraction)
+		go streamer.Consume(ctx, "counters", mq.Reader("sl-counters", mq.TopicInteraction), s, s.HandleInteractions)
 	}
 	if slices.Contains(roles, "indexer") {
-		go streamer.Consume(ctx, "indexer", mq.Reader("sl-indexer", mq.TopicLifecycle), s.Processed, s.HandleLifecycle)
+		go streamer.Consume(ctx, "indexer", mq.Reader("sl-indexer", mq.TopicLifecycle), s, s.HandleLifecycle)
 		categories := config.List("CATEGORIES", "community,life,language,careers")
 		runner.Every(ctx, "hot.decay", 10*time.Minute, func(c context.Context) error { return st.DecayHot(c, categories, 0.95) })
 	}
@@ -68,7 +70,7 @@ func main() {
 			GroupBalancers: []kafka.GroupBalancer{kafka.RangeGroupBalancer{}}, MinBytes: 1, MaxBytes: 4 << 20,
 			MaxWait: 500 * time.Millisecond, CommitInterval: 0,
 		})
-		go streamer.Consume(ctx, "joiner", reader, s.Processed, s.HandleJoin)
+		go streamer.Consume(ctx, "joiner", reader, s, s.HandleJoin)
 		runner.Every(ctx, "join.flush", 5*time.Second, func(context.Context) error {
 			s.FlushJoins(time.Now())
 			s.ReportAUC()

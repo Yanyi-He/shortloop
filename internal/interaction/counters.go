@@ -172,3 +172,34 @@ func marks(n int) string {
 	}
 	return string(b)
 }
+
+// Delta is one counter change from one event.
+type Delta struct {
+	EventID, VideoID, Field string
+	Delta                   int64
+}
+
+// ApplyBatch applies many deltas in one pipeline, each deduplicated by event ID.
+// Returns which deltas were new.
+func (c *Counters) ApplyBatch(ctx context.Context, items []Delta) ([]bool, error) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	if err := applyScript.Load(ctx, c.Redis).Err(); err != nil {
+		return nil, err
+	}
+	pipe := c.Redis.Pipeline()
+	cmds := make([]*redis.Cmd, len(items))
+	for i, d := range items {
+		cmds[i] = applyScript.EvalSha(ctx, pipe, []string{"evt:" + d.EventID, counterKey(d.VideoID), dirtyKey}, d.Field, d.Delta, d.VideoID)
+	}
+	if _, err := pipe.Exec(ctx); err != nil {
+		return nil, err
+	}
+	out := make([]bool, len(items))
+	for i, cmd := range cmds {
+		n, _ := cmd.Int()
+		out[i] = n == 1
+	}
+	return out, nil
+}

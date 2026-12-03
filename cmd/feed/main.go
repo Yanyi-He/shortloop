@@ -30,15 +30,18 @@ func main() {
 	impressions := mq.Writer(true)
 	defer impressions.Close()
 	latency := []float64{.001, .0025, .005, .01, .025, .05, .1, .25, .5}
+	st := &store.Store{R: redis}
 	svc := &feed.Service{
-		Store:         &store.Store{R: redis},
-		Video:         clients.Video("feed"),
-		Interaction:   clients.Interaction("feed"),
-		Impressions:   impressions,
-		Cursors:       cursor.Signer{Key: []byte(config.Required("CURSOR_SECRET")), MaxAge: time.Hour},
-		Layer:         exp.RankLayer,
-		RecallLatency: obs.Histogram("recall_seconds", "Latency per recall channel", latency, "channel"),
-		StageLatency:  obs.Histogram("feed_stage_seconds", "Latency per feed stage", latency, "stage"),
+		Store:          st,
+		Meta:           &store.MetaCache{Store: st, TTL: 10 * time.Minute, Max: 500_000},
+		Video:          clients.Video("feed"),
+		Interaction:    clients.Interaction("feed"),
+		Impressions:    impressions,
+		Cursors:        cursor.Signer{Key: []byte(config.Required("CURSOR_SECRET")), MaxAge: time.Hour},
+		Layer:          exp.RankLayer,
+		RecallLatency:  obs.Histogram("recall_seconds", "Latency per recall channel", latency, "channel"),
+		RecallTimeouts: obs.Counter("recall_timeouts_total", "Recall channels cut off by the 80 ms budget").WithLabelValues(),
+		StageLatency:   obs.Histogram("feed_stage_seconds", "Latency per feed stage", latency, "stage"),
 	}
 	go svc.WatchModel(ctx, 10*time.Second)
 	obs.ServeAdmin(ctx, config.String("ADMIN_ADDR", ":9103"), func(c context.Context) error { return redis.Ping(c).Err() })

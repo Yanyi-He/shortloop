@@ -157,6 +157,7 @@ func run(args []string) {
 	concurrency := fs.Int("concurrency", 100, "concurrent sessions")
 	duration := fs.Duration("duration", 5*time.Minute, "test duration")
 	engage := fs.Bool("engage", true, "send events and likes (false = pure feed-read benchmark)")
+	rps := fs.Float64("rps", 0, "open-loop arrival rate of sessions per second (0 = closed loop with -concurrency workers)")
 	_ = fs.Parse(args)
 	c := apiclient.New(*api, *secret)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -197,16 +198,45 @@ func run(args []string) {
 		}
 	}()
 	var wg sync.WaitGroup
-	for w := 0; w < *concurrency; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for ctx.Err() == nil {
-				v := pop[rand.IntN(len(pop))]
-				session(ctx, c, v, st, *engage)
-				total.Add(1)
+	if *rps > 0 {
+		// Open loop: sessions arrive on a schedule whether or not earlier ones finished, and
+		// latency is measured from the scheduled start, so a slow server cannot hide its
+		// queueing delay (no coordinated omission). -concurrency caps sessions in flight;
+		// arrivals beyond the cap are counted as errors.
+		inflight := make(chan struct{}, *concurrency)
+		interval := time.Duration(float64(time.Second) / *rps)
+		next := time.Now()
+		for ctx.Err() == nil {
+			next = next.Add(interval)
+			time.Sleep(time.Until(next))
+			scheduled := next
+			select {
+			case inflight <- struct{}{}:
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					defer func() { <-inflight }()
+					session(ctx, c, pop[rand.IntN(len(pop))], st, *engage, scheduled)
+					total.Add(1)
+				}()
+			default:
+				st.mu.Lock()
+				st.requests++
+				st.errors++
+				st.mu.Unlock()
 			}
-		}()
+		}
+	} else {
+		for w := 0; w < *concurrency; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for ctx.Err() == nil {
+					session(ctx, c, pop[rand.IntN(len(pop))], st, *engage, time.Now())
+					total.Add(1)
+				}
+			}()
+		}
 	}
 	wg.Wait()
 	fmt.Printf("done: %d sessions\n", total.Load())
@@ -222,8 +252,7 @@ type feedItem struct {
 }
 
 // session: one feed request, then watch the page like a person would.
-func session(ctx context.Context, c *apiclient.Client, v *viewer, st *stats, engage bool) {
-	start := time.Now()
+func session(ctx context.Context, c *apiclient.Client, v *viewer, st *stats, engage bool, start time.Time) {
 	var page struct {
 		Items     []feedItem `json:"items"`
 		RequestID string     `json:"request_id"`

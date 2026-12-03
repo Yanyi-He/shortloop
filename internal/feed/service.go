@@ -44,6 +44,7 @@ type ImpressionSink interface {
 
 type Service struct {
 	Store       *store.Store
+	Meta        *store.MetaCache
 	Video       VideoAPI
 	Interaction InteractionAPI
 	Impressions ImpressionSink
@@ -54,8 +55,9 @@ type Service struct {
 
 	model atomic.Pointer[model.Serving]
 
-	RecallLatency *prometheus.HistogramVec
-	StageLatency  *prometheus.HistogramVec
+	RecallLatency  *prometheus.HistogramVec
+	RecallTimeouts prometheus.Counter
+	StageLatency   *prometheus.HistogramVec
 }
 
 func (s *Service) now() time.Time {
@@ -165,27 +167,41 @@ func (s *Service) recall(ctx context.Context, r *fgen.FeedReq, vk string, profil
 			return out, nil
 		}})
 	}
-	results := make([][]Candidate, len(channels))
-	var wg sync.WaitGroup
+	// Each channel gets a fixed budget. The budget is enforced here, not through Redis
+	// deadlines: a timed-out Redis call would close its connection and, under load, turn
+	// into a reconnect storm. A late channel finishes in the background and is ignored.
+	type result struct {
+		i    int
+		list []Candidate
+	}
+	done := make(chan result, len(channels))
 	for i, ch := range channels {
-		wg.Add(1)
 		go func() {
-			defer wg.Done()
 			started := time.Now()
-			c, cancel := context.WithTimeout(ctx, 80*time.Millisecond)
-			defer cancel()
-			list, err := ch.fn(c)
+			list, err := ch.fn(ctx)
 			if s.RecallLatency != nil {
 				s.RecallLatency.WithLabelValues(ch.name).Observe(time.Since(started).Seconds())
 			}
 			if err != nil {
 				slog.Debug("recall channel failed", "channel", ch.name, "error", err.Error())
-				return
 			}
-			results[i] = list
+			done <- result{i, list}
 		}()
 	}
-	wg.Wait()
+	results := make([][]Candidate, len(channels))
+	budget := time.NewTimer(80 * time.Millisecond)
+	defer budget.Stop()
+	for received := 0; received < len(channels); received++ {
+		select {
+		case r := <-done:
+			results[r.i] = r.list
+		case <-budget.C:
+			if s.RecallTimeouts != nil {
+				s.RecallTimeouts.Add(float64(len(channels) - received))
+			}
+			return Merge(results...)
+		}
+	}
 	return Merge(results...)
 }
 
@@ -274,14 +290,21 @@ func (s *Service) recommend(ctx context.Context, r *fgen.FeedReq) (*fgen.FeedRes
 	cands := s.recall(ctx, r, vk, profile)
 	s.observe("recall", started)
 
-	// Filter: already seen, and anything the index no longer knows about.
+	// Filter (seen), then pre-rank: a cheap cut to the best ~200 by channel priority and
+	// recall score, so the full ranker and its feature fetches see a bounded set
+	// (recall → pre-rank → rank → rerank).
 	started = time.Now()
 	ids := make([]string, len(cands))
 	for i, c := range cands {
 		ids[i] = c.ID
 	}
 	seen, _ := s.Store.Seen(ctx, vk, ids, now)
-	meta, err := s.Store.Meta(ctx, ids)
+	cands = Prerank(cands, seen, PrerankMain, PrerankExplore)
+	ids = ids[:0]
+	for _, c := range cands {
+		ids = append(ids, c.ID)
+	}
+	meta, err := s.Meta.Get(ctx, ids)
 	if err != nil {
 		return nil, errs.Unavailable("feed_unavailable", "The feed is temporarily unavailable.")
 	}

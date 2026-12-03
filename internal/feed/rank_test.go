@@ -55,3 +55,32 @@ func TestRerankFillsFromShortLists(t *testing.T) {
 		t.Fatalf("expected both candidates despite diversity rules, got %d", len(page))
 	}
 }
+
+func TestPrerankBoundsWork(t *testing.T) {
+	var cands []Candidate
+	seen := map[string]bool{}
+	for i := 0; i < 600; i++ {
+		c := Candidate{ID: fmt.Sprint(i), Source: []string{"hot", "latest", "fresh", "itemcf"}[i%4], Recall: float64(i)}
+		c.Explore = c.Source == "fresh"
+		if i%10 == 0 {
+			seen[c.ID] = true
+		}
+		cands = append(cands, c)
+	}
+	out := Prerank(cands, seen, PrerankMain, PrerankExplore)
+	explore, seenN := 0, 0
+	for _, c := range out {
+		if c.Explore && !seen[c.ID] {
+			explore++
+		}
+		if seen[c.ID] {
+			seenN++
+		}
+	}
+	if len(out) > PrerankMain+PrerankExplore+20 || explore > PrerankExplore || seenN > 20 {
+		t.Fatalf("prerank kept %d (explore %d, seen %d)", len(out), explore, seenN)
+	}
+	if out[0].Source != "itemcf" {
+		t.Fatalf("highest-priority channel should lead, got %s", out[0].Source)
+	}
+}

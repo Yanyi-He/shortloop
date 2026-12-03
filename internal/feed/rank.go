@@ -21,6 +21,45 @@ type Candidate struct {
 // sourcePriority decides which channel "owns" a candidate recalled by several channels.
 var sourcePriority = map[string]int{"follow": 0, "itemcf": 1, "interest": 2, "boost": 3, "hot": 4, "fresh": 5, "latest": 6, "replay": 7}
 
+const (
+	PrerankMain    = 160
+	PrerankExplore = 40
+)
+
+// Prerank keeps the best unseen candidates by channel priority then recall score, plus a
+// bounded number of exploration candidates, and a few seen ones as backfill.
+func Prerank(cands []Candidate, seen map[string]bool, main, explore int) []Candidate {
+	sort.SliceStable(cands, func(i, j int) bool {
+		pi, pj := sourcePriority[cands[i].Source], sourcePriority[cands[j].Source]
+		if pi != pj {
+			return pi < pj
+		}
+		return cands[i].Recall > cands[j].Recall
+	})
+	out := make([]Candidate, 0, main+explore+20)
+	nm, ne, ns := 0, 0, 0
+	for _, c := range cands {
+		switch {
+		case seen[c.ID]:
+			if ns < 20 {
+				out = append(out, c)
+				ns++
+			}
+		case c.Explore:
+			if ne < explore {
+				out = append(out, c)
+				ne++
+			}
+		default:
+			if nm < main {
+				out = append(out, c)
+				nm++
+			}
+		}
+	}
+	return out
+}
+
 // Merge deduplicates candidates, keeping the highest-priority source for each video.
 func Merge(lists ...[]Candidate) []Candidate {
 	best := map[string]Candidate{}
