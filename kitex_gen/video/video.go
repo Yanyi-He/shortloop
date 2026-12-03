@@ -139,23 +139,24 @@ var fieldIDToName_JobStatus = map[int16]string{
 }
 
 type Video struct {
-	Id              string     `thrift:"id,1" frugal:"1,default,string" json:"id"`
-	CreatorId       int64      `thrift:"creator_id,2" frugal:"2,default,i64" json:"creator_id"`
-	Title           string     `thrift:"title,3" frugal:"3,default,string" json:"title"`
-	Description     string     `thrift:"description,4" frugal:"4,default,string" json:"description"`
-	Category        string     `thrift:"category,5" frugal:"5,default,string" json:"category"`
-	Language        string     `thrift:"language,6" frugal:"6,default,string" json:"language"`
-	State           string     `thrift:"state,7" frugal:"7,default,string" json:"state"`
-	DurationMs      int32      `thrift:"duration_ms,8" frugal:"8,default,i32" json:"duration_ms"`
-	Width           int32      `thrift:"width,9" frugal:"9,default,i32" json:"width"`
-	Height          int32      `thrift:"height,10" frugal:"10,default,i32" json:"height"`
-	PublishedAtMs   int64      `thrift:"published_at_ms,11" frugal:"11,default,i64" json:"published_at_ms"`
-	CreatedAtMs     int64      `thrift:"created_at_ms,12" frugal:"12,default,i64" json:"created_at_ms"`
-	ReviewNote      string     `thrift:"review_note,13" frugal:"13,default,string" json:"review_note"`
-	QualityWarnings []string   `thrift:"quality_warnings,14" frugal:"14,default,list<string>" json:"quality_warnings"`
-	Job             *JobStatus `thrift:"job,15,optional" frugal:"15,optional,JobStatus" json:"job,omitempty"`
-	SourceBytes     int64      `thrift:"source_bytes,16" frugal:"16,default,i64" json:"source_bytes"`
-	PosterUrl       string     `thrift:"poster_url,17" frugal:"17,default,string" json:"poster_url"`
+	Id              string       `thrift:"id,1" frugal:"1,default,string" json:"id"`
+	CreatorId       int64        `thrift:"creator_id,2" frugal:"2,default,i64" json:"creator_id"`
+	Title           string       `thrift:"title,3" frugal:"3,default,string" json:"title"`
+	Description     string       `thrift:"description,4" frugal:"4,default,string" json:"description"`
+	Category        string       `thrift:"category,5" frugal:"5,default,string" json:"category"`
+	Language        string       `thrift:"language,6" frugal:"6,default,string" json:"language"`
+	State           string       `thrift:"state,7" frugal:"7,default,string" json:"state"`
+	DurationMs      int32        `thrift:"duration_ms,8" frugal:"8,default,i32" json:"duration_ms"`
+	Width           int32        `thrift:"width,9" frugal:"9,default,i32" json:"width"`
+	Height          int32        `thrift:"height,10" frugal:"10,default,i32" json:"height"`
+	PublishedAtMs   int64        `thrift:"published_at_ms,11" frugal:"11,default,i64" json:"published_at_ms"`
+	CreatedAtMs     int64        `thrift:"created_at_ms,12" frugal:"12,default,i64" json:"created_at_ms"`
+	ReviewNote      string       `thrift:"review_note,13" frugal:"13,default,string" json:"review_note"`
+	QualityWarnings []string     `thrift:"quality_warnings,14" frugal:"14,default,list<string>" json:"quality_warnings"`
+	Job             *JobStatus   `thrift:"job,15,optional" frugal:"15,optional,JobStatus" json:"job,omitempty"`
+	SourceBytes     int64        `thrift:"source_bytes,16" frugal:"16,default,i64" json:"source_bytes"`
+	PosterUrl       string       `thrift:"poster_url,17" frugal:"17,default,string" json:"poster_url"`
+	Renditions      []*Rendition `thrift:"renditions,18" frugal:"18,default,list<Rendition>" json:"renditions"`
 }
 
 func NewVideo() *Video {
@@ -237,6 +238,10 @@ func (p *Video) GetSourceBytes() (v int64) {
 func (p *Video) GetPosterUrl() (v string) {
 	return p.PosterUrl
 }
+
+func (p *Video) GetRenditions() (v []*Rendition) {
+	return p.Renditions
+}
 func (p *Video) SetId(val string) {
 	p.Id = val
 }
@@ -288,6 +293,9 @@ func (p *Video) SetSourceBytes(val int64) {
 func (p *Video) SetPosterUrl(val string) {
 	p.PosterUrl = val
 }
+func (p *Video) SetRenditions(val []*Rendition) {
+	p.Renditions = val
+}
 
 func (p *Video) IsSetJob() bool {
 	return p.Job != nil
@@ -318,6 +326,7 @@ var fieldIDToName_Video = map[int16]string{
 	15: "job",
 	16: "source_bytes",
 	17: "poster_url",
+	18: "renditions",
 }
 
 type VideoPage struct {
@@ -937,6 +946,7 @@ var fieldIDToName_ListReq = map[int16]string{
 type MGetVideosReq struct {
 	Ids           []string `thrift:"ids,1" frugal:"1,default,list<string>" json:"ids"`
 	PublishedOnly bool     `thrift:"published_only,2" frugal:"2,default,bool" json:"published_only"`
+	WithPlayback  bool     `thrift:"with_playback,3" frugal:"3,default,bool" json:"with_playback"`
 }
 
 func NewMGetVideosReq() *MGetVideosReq {
@@ -953,11 +963,18 @@ func (p *MGetVideosReq) GetIds() (v []string) {
 func (p *MGetVideosReq) GetPublishedOnly() (v bool) {
 	return p.PublishedOnly
 }
+
+func (p *MGetVideosReq) GetWithPlayback() (v bool) {
+	return p.WithPlayback
+}
 func (p *MGetVideosReq) SetIds(val []string) {
 	p.Ids = val
 }
 func (p *MGetVideosReq) SetPublishedOnly(val bool) {
 	p.PublishedOnly = val
+}
+func (p *MGetVideosReq) SetWithPlayback(val bool) {
+	p.WithPlayback = val
 }
 
 func (p *MGetVideosReq) String() string {
@@ -970,6 +987,7 @@ func (p *MGetVideosReq) String() string {
 var fieldIDToName_MGetVideosReq = map[int16]string{
 	1: "ids",
 	2: "published_only",
+	3: "with_playback",
 }
 
 type Playback struct {

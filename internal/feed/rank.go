@@ -19,7 +19,7 @@ type Candidate struct {
 }
 
 // sourcePriority decides which channel "owns" a candidate recalled by several channels.
-var sourcePriority = map[string]int{"follow": 0, "itemcf": 1, "interest": 2, "boost": 3, "hot": 4, "fresh": 5, "latest": 6}
+var sourcePriority = map[string]int{"follow": 0, "itemcf": 1, "interest": 2, "boost": 3, "hot": 4, "fresh": 5, "latest": 6, "replay": 7}
 
 // Merge deduplicates candidates, keeping the highest-priority source for each video.
 func Merge(lists ...[]Candidate) []Candidate {

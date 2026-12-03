@@ -286,14 +286,25 @@ func (s *Service) recommend(ctx context.Context, r *fgen.FeedReq) (*fgen.FeedRes
 		return nil, errs.Unavailable("feed_unavailable", "The feed is temporarily unavailable.")
 	}
 	stats, _ := s.Store.Stats(ctx, ids)
-	kept := cands[:0]
+	kept := make([]Candidate, 0, len(cands))
+	var replay []Candidate
 	for _, c := range cands {
 		m, ok := meta[c.ID]
-		if !ok || seen[c.ID] || (r.ViewerId > 0 && m.CreatorID == r.ViewerId) {
+		if !ok || (r.ViewerId > 0 && m.CreatorID == r.ViewerId) {
 			continue
 		}
 		c.Creator, c.Category = m.CreatorID, m.Category
+		if seen[c.ID] {
+			c.Source, c.Explore = "replay", false
+			replay = append(replay, c)
+			continue
+		}
 		kept = append(kept, c)
+	}
+	// Never end the feed while published videos exist: when unseen candidates run short
+	// (small catalogue, heavy viewer), backfill with already-seen videos, ranked last.
+	if len(kept) < limit {
+		kept = append(kept, replay[:min(len(replay), limit-len(kept))]...)
 	}
 	cands = kept
 	s.observe("filter", started)
@@ -320,6 +331,9 @@ func (s *Service) recommend(ctx context.Context, r *fgen.FeedReq) (*fgen.FeedRes
 		})
 		c.Preds = m.Predict(c.Features)
 		c.Score = variant.WFinish*c.Preds[model.TaskFinish] + variant.WLike*c.Preds[model.TaskLike] + variant.WFollow*c.Preds[model.TaskFollow]
+		if c.Source == "replay" {
+			c.Score -= 10 // always after anything unseen
+		}
 	}
 	page := Rerank(cands, limit, variant.Explore)
 	s.observe("rank", started)
@@ -361,7 +375,7 @@ func (s *Service) hydrate(ctx context.Context, r *fgen.FeedReq, page []Candidate
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		vids, verr = s.Video.MGetVideos(ctx, &vgen.MGetVideosReq{Ids: ids, PublishedOnly: true})
+		vids, verr = s.Video.MGetVideos(ctx, &vgen.MGetVideosReq{Ids: ids, PublishedOnly: true, WithPlayback: true})
 	}()
 	go func() {
 		defer wg.Done()

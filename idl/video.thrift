@@ -36,6 +36,7 @@ struct Video {
     15: optional JobStatus job
     16: i64 source_bytes
     17: string poster_url
+    18: list<Rendition> renditions  // signed play URLs, only when requested (feed hydration)
 }
 
 struct VideoPage {
@@ -111,6 +112,7 @@ struct ListReq {
 struct MGetVideosReq {
     1: list<string> ids
     2: bool published_only
+    3: bool with_playback    // inline signed URLs, like a short-video feed's play_addr
 }
 
 struct Playback {

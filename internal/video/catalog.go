@@ -322,7 +322,16 @@ func (s *Service) MGetVideos(ctx context.Context, r *vgen.MGetVideosReq) (*vgen.
 		if err != nil {
 			return nil, err
 		}
-		page.Videos = append(page.Videos, s.decorate(ctx, v))
+		out := s.decorate(ctx, v)
+		if r.WithPlayback && v.State == StatePublished {
+			for _, x := range v.Renditions {
+				if url, err := s.Store.PresignGet(ctx, x.key(v.OutputPrefix), s.S.PlaybackTTL); err == nil {
+					out.Renditions = append(out.Renditions, &vgen.Rendition{Name: x.Name, Width: x.Width, Height: x.Height,
+						Bitrate: x.Bitrate, Codec: x.Codec, Bytes: x.Bytes, Url: url})
+				}
+			}
+		}
+		page.Videos = append(page.Videos, out)
 		creators = append(creators, v.CreatorID)
 	}
 	if err = rows.Err(); err != nil {
