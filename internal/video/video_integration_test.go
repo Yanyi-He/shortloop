@@ -20,7 +20,7 @@ import (
 
 type clock struct{ t atomic.Int64 }
 
-func (c *clock) now() time.Time         { return time.UnixMicro(c.t.Load()).UTC() }
+func (c *clock) now() time.Time          { return time.UnixMicro(c.t.Load()).UTC() }
 func (c *clock) advance(d time.Duration) { c.t.Add(d.Microseconds()) }
 
 func setup(t *testing.T) (*Service, *testutil.Store, *clock) {

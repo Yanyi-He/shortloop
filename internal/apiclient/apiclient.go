@@ -45,8 +45,8 @@ func Key() string {
 
 type Request struct {
 	Method, Path, Token, Device string
-	Body                         any
-	Headers                      map[string]string
+	Body                        any
+	Headers                     map[string]string
 }
 
 type StatusError struct {
