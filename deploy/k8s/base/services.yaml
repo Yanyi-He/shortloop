@@ -1,0 +1,341 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+  labels: {app.kubernetes.io/name: gateway, app.kubernetes.io/part-of: shortloop}
+spec:
+  replicas: 3
+  strategy: {type: RollingUpdate}
+  selector: {matchLabels: {app.kubernetes.io/name: gateway}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: gateway, app.kubernetes.io/part-of: shortloop}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "9100"}
+    spec:
+      terminationGracePeriodSeconds: 30
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, seccompProfile: {type: RuntimeDefault}}
+      topologySpreadConstraints:
+        - {maxSkew: 1, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app.kubernetes.io/name: gateway}}}
+      containers:
+        - name: gateway
+          image: shortloop/service
+          args: ["gateway"]
+          ports:
+            - {name: rpc, containerPort: 8080}
+            - {name: admin, containerPort: 9100}
+          envFrom:
+            - configMapRef: {name: shortloop-config}
+            - secretRef: {name: shortloop-secrets}
+          env:
+            - {name: ADMIN_ADDR, value: ":9100"}
+          readinessProbe: {httpGet: {path: /health/ready, port: admin}, periodSeconds: 5, failureThreshold: 3}
+          livenessProbe: {httpGet: {path: /health/live, port: admin}, periodSeconds: 10, failureThreshold: 6}
+          resources:
+            requests: {cpu: "250m", memory: 128Mi}
+            limits: {memory: 512Mi}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway
+  labels: {app.kubernetes.io/name: gateway}
+spec:
+  selector: {app.kubernetes.io/name: gateway}
+  ports:
+    - {name: rpc, port: 8080, targetPort: rpc}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: gateway
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: gateway}
+  minReplicas: 3
+  maxReplicas: 20
+  metrics:
+    - type: Resource
+      resource: {name: cpu, target: {type: Utilization, averageUtilization: 65}}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: gateway
+spec:
+  minAvailable: 1
+  selector: {matchLabels: {app.kubernetes.io/name: gateway}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: video
+  labels: {app.kubernetes.io/name: video, app.kubernetes.io/part-of: shortloop}
+spec:
+  replicas: 2
+  strategy: {type: RollingUpdate}
+  selector: {matchLabels: {app.kubernetes.io/name: video}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: video, app.kubernetes.io/part-of: shortloop}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "9101"}
+    spec:
+      terminationGracePeriodSeconds: 30
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, seccompProfile: {type: RuntimeDefault}}
+      topologySpreadConstraints:
+        - {maxSkew: 1, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app.kubernetes.io/name: video}}}
+      containers:
+        - name: video
+          image: shortloop/service
+          args: ["video"]
+          ports:
+            - {name: rpc, containerPort: 8801}
+            - {name: admin, containerPort: 9101}
+          envFrom:
+            - configMapRef: {name: shortloop-config}
+            - secretRef: {name: shortloop-secrets}
+          env:
+            - {name: ADMIN_ADDR, value: ":9101"}
+          readinessProbe: {httpGet: {path: /health/ready, port: admin}, periodSeconds: 5, failureThreshold: 3}
+          livenessProbe: {httpGet: {path: /health/live, port: admin}, periodSeconds: 10, failureThreshold: 6}
+          resources:
+            requests: {cpu: "200m", memory: 128Mi}
+            limits: {memory: 512Mi}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: video
+  labels: {app.kubernetes.io/name: video}
+spec:
+  selector: {app.kubernetes.io/name: video}
+  ports:
+    - {name: rpc, port: 8801, targetPort: rpc}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: video
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: video}
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource: {name: cpu, target: {type: Utilization, averageUtilization: 70}}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: video
+spec:
+  minAvailable: 1
+  selector: {matchLabels: {app.kubernetes.io/name: video}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: interaction
+  labels: {app.kubernetes.io/name: interaction, app.kubernetes.io/part-of: shortloop}
+spec:
+  replicas: 2
+  strategy: {type: RollingUpdate}
+  selector: {matchLabels: {app.kubernetes.io/name: interaction}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: interaction, app.kubernetes.io/part-of: shortloop}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "9102"}
+    spec:
+      terminationGracePeriodSeconds: 30
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, seccompProfile: {type: RuntimeDefault}}
+      topologySpreadConstraints:
+        - {maxSkew: 1, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app.kubernetes.io/name: interaction}}}
+      containers:
+        - name: interaction
+          image: shortloop/service
+          args: ["interaction"]
+          ports:
+            - {name: rpc, containerPort: 8802}
+            - {name: admin, containerPort: 9102}
+          envFrom:
+            - configMapRef: {name: shortloop-config}
+            - secretRef: {name: shortloop-secrets}
+          env:
+            - {name: ADMIN_ADDR, value: ":9102"}
+          readinessProbe: {httpGet: {path: /health/ready, port: admin}, periodSeconds: 5, failureThreshold: 3}
+          livenessProbe: {httpGet: {path: /health/live, port: admin}, periodSeconds: 10, failureThreshold: 6}
+          resources:
+            requests: {cpu: "200m", memory: 128Mi}
+            limits: {memory: 512Mi}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: interaction
+  labels: {app.kubernetes.io/name: interaction}
+spec:
+  selector: {app.kubernetes.io/name: interaction}
+  ports:
+    - {name: rpc, port: 8802, targetPort: rpc}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: interaction
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: interaction}
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource: {name: cpu, target: {type: Utilization, averageUtilization: 70}}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: interaction
+spec:
+  minAvailable: 1
+  selector: {matchLabels: {app.kubernetes.io/name: interaction}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: feed
+  labels: {app.kubernetes.io/name: feed, app.kubernetes.io/part-of: shortloop}
+spec:
+  replicas: 3
+  strategy: {type: RollingUpdate}
+  selector: {matchLabels: {app.kubernetes.io/name: feed}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: feed, app.kubernetes.io/part-of: shortloop}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "9103"}
+    spec:
+      terminationGracePeriodSeconds: 30
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, seccompProfile: {type: RuntimeDefault}}
+      topologySpreadConstraints:
+        - {maxSkew: 1, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app.kubernetes.io/name: feed}}}
+      containers:
+        - name: feed
+          image: shortloop/service
+          args: ["feed"]
+          ports:
+            - {name: rpc, containerPort: 8803}
+            - {name: admin, containerPort: 9103}
+          envFrom:
+            - configMapRef: {name: shortloop-config}
+            - secretRef: {name: shortloop-secrets}
+          env:
+            - {name: ADMIN_ADDR, value: ":9103"}
+          readinessProbe: {httpGet: {path: /health/ready, port: admin}, periodSeconds: 5, failureThreshold: 3}
+          livenessProbe: {httpGet: {path: /health/live, port: admin}, periodSeconds: 10, failureThreshold: 6}
+          resources:
+            requests: {cpu: "500m", memory: 256Mi}
+            limits: {memory: 1Gi}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: feed
+  labels: {app.kubernetes.io/name: feed}
+spec:
+  selector: {app.kubernetes.io/name: feed}
+  ports:
+    - {name: rpc, port: 8803, targetPort: rpc}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: feed
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: feed}
+  minReplicas: 3
+  maxReplicas: 30
+  metrics:
+    - type: Resource
+      resource: {name: cpu, target: {type: Utilization, averageUtilization: 60}}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: feed
+spec:
+  minAvailable: 1
+  selector: {matchLabels: {app.kubernetes.io/name: feed}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: streamer-core
+  labels: {app.kubernetes.io/name: streamer-core, app.kubernetes.io/part-of: shortloop}
+spec:
+  replicas: 2
+  strategy: {type: RollingUpdate}
+  selector: {matchLabels: {app.kubernetes.io/name: streamer-core}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: streamer-core, app.kubernetes.io/part-of: shortloop}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "9104"}
+    spec:
+      terminationGracePeriodSeconds: 30
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, seccompProfile: {type: RuntimeDefault}}
+      topologySpreadConstraints:
+        - {maxSkew: 1, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app.kubernetes.io/name: streamer-core}}}
+      containers:
+        - name: streamer-core
+          image: shortloop/service
+          args: ["streamer"]
+          ports:
+            - {name: admin, containerPort: 9104}
+          envFrom:
+            - configMapRef: {name: shortloop-config}
+            - secretRef: {name: shortloop-secrets}
+          env:
+            - {name: ADMIN_ADDR, value: ":9104"}
+            - {name: ROLES, value: "counters,indexer"}
+          readinessProbe: {httpGet: {path: /health/ready, port: admin}, periodSeconds: 5, failureThreshold: 3}
+          livenessProbe: {httpGet: {path: /health/live, port: admin}, periodSeconds: 10, failureThreshold: 6}
+          resources:
+            requests: {cpu: "200m", memory: 128Mi}
+            limits: {memory: 512Mi}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: trainer
+  labels: {app.kubernetes.io/name: trainer, app.kubernetes.io/part-of: shortloop}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app.kubernetes.io/name: trainer}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: trainer, app.kubernetes.io/part-of: shortloop}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "9104"}
+    spec:
+      terminationGracePeriodSeconds: 30
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, seccompProfile: {type: RuntimeDefault}}
+      topologySpreadConstraints:
+        - {maxSkew: 1, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app.kubernetes.io/name: trainer}}}
+      containers:
+        - name: trainer
+          image: shortloop/service
+          args: ["streamer"]
+          ports:
+            - {name: admin, containerPort: 9104}
+          envFrom:
+            - configMapRef: {name: shortloop-config}
+            - secretRef: {name: shortloop-secrets}
+          env:
+            - {name: ADMIN_ADDR, value: ":9104"}
+            - {name: ROLES, value: "joiner"}
+          readinessProbe: {httpGet: {path: /health/ready, port: admin}, periodSeconds: 5, failureThreshold: 3}
+          livenessProbe: {httpGet: {path: /health/live, port: admin}, periodSeconds: 10, failureThreshold: 6}
+          resources:
+            requests: {cpu: "1", memory: 1Gi}
+            limits: {memory: 4Gi}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}

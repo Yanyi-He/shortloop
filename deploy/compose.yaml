@@ -112,6 +112,7 @@ services:
   feed:
     <<: *service
     command: ["feed"]
+    ports: ["127.0.0.1:19103:9103"]   # metrics
     depends_on:
       redis: {condition: service_healthy}
       topics: {condition: service_completed_successfully}
@@ -119,6 +120,7 @@ services:
   streamer:
     <<: *service
     command: ["streamer"]
+    ports: ["127.0.0.1:19104:9104"]   # metrics (online AUC)
     environment:
       <<: *env
       JOIN_WINDOW: ${JOIN_WINDOW:-3m}
@@ -134,7 +136,7 @@ services:
       AUTH_HS256_SECRET: ${SHORTLOOP_AUTH_SECRET:-local-only-shortloop-delegation-secret-32b}
       AUTH_ISSUER: coan
       AUTH_AUDIENCE: shortloop
-    ports: ["127.0.0.1:18080:8080"]
+    ports: ["127.0.0.1:18080:8080", "127.0.0.1:19100:9100"]
     depends_on: [video, interaction, feed]
 
   worker:

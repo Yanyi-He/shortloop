@@ -1,0 +1,4 @@
+Apple M2
+8
+8 GB RAM
+Docker 27.3.1, 8 CPUs, 4109737984 bytes for containers

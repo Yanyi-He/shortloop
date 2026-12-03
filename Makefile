@@ -1,4 +1,4 @@
-.PHONY: gen build test test-integration up down smoke clip lint
+.PHONY: gen build test test-integration up down smoke clip lint samples
 
 gen:              ## regenerate Kitex code from the Thrift IDL
 	for f in base video interaction feed; do kitex -module github.com/Yanyi-He/shortloop idl/$$f.thrift; done
@@ -30,3 +30,10 @@ smoke: clip       ## end-to-end check through the public API
 lint:
 	go vet ./...
 	@test -z "$$(gofmt -l cmd internal)" || (gofmt -l cmd internal; exit 1)
+
+samples:          ## eight synthetic sample clips for `go run ./cmd/seed`
+	mkdir -p testdata/samples
+	i=0; for src in testsrc2 mandelbrot life cellauto gradients smptehdbars rgbtestsrc testsrc; do i=$$((i+1)); \
+	  docker run --rm --entrypoint ffmpeg -u 0 -v "$(CURDIR)/testdata/samples:/out" shortloop-worker -v error \
+	    -f lavfi -i "$$src=size=720x1280:rate=30" -f lavfi -i "sine=frequency=$$((300+i*60)):duration=7" -t 7 \
+	    -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest -y /out/sample-$$i.mp4; done

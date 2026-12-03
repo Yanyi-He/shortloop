@@ -1,0 +1,54 @@
+# Transcoding workers scale on Kafka consumer lag (KEDA), not CPU: a queue of jobs is the
+# signal, and an idle worker should cost nothing. Partitions (6 by default) cap useful replicas.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  labels: {app.kubernetes.io/name: worker, app.kubernetes.io/part-of: shortloop}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app.kubernetes.io/name: worker}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: worker, app.kubernetes.io/part-of: shortloop}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "9105"}
+    spec:
+      terminationGracePeriodSeconds: 120   # let an in-flight encode finish or its lease lapse
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: worker
+          image: shortloop/worker
+          ports: [{name: admin, containerPort: 9105}]
+          envFrom:
+            - configMapRef: {name: shortloop-config}
+            - secretRef: {name: shortloop-secrets}
+          env:
+            - {name: ADMIN_ADDR, value: ":9105"}
+            - {name: WORKER_CONCURRENCY, value: "2"}
+            - {name: SCRATCH_DIR, value: /work}
+            - {name: WORKER_HEVC, value: "true"}
+          livenessProbe: {httpGet: {path: /health/live, port: admin}, periodSeconds: 15}
+          resources:
+            requests: {cpu: "2", memory: 1Gi}
+            limits: {cpu: "4", memory: 3Gi, ephemeral-storage: 2Gi}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: work, mountPath: /work}, {name: tmp, mountPath: /tmp}]
+      volumes:
+        - {name: work, emptyDir: {medium: Memory, sizeLimit: 1536Mi}}
+        - {name: tmp, emptyDir: {sizeLimit: 64Mi}}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: worker
+spec:
+  scaleTargetRef: {name: worker}
+  minReplicaCount: 1
+  maxReplicaCount: 6
+  triggers:
+    - type: kafka
+      metadata:
+        bootstrapServers: kafka-bootstrap:9092
+        consumerGroup: sl-workers
+        topic: sl.video.jobs.v1
+        lagThreshold: "4"
