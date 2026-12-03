@@ -27,7 +27,7 @@ func counterKey(videoID string) string { return "cnt:{" + videoID + "}" }
 
 // applyScript: dedupe and increment atomically. KEYS: dedupe key, counter key, dirty set.
 var applyScript = redis.NewScript(`
-if redis.call('SET', KEYS[1], '1', 'NX', 'EX', 172800) then
+if redis.call('SET', KEYS[1], '1', 'NX', 'EX', 21600) then
   redis.call('HINCRBY', KEYS[2], ARGV[1], tonumber(ARGV[2]))
   redis.call('EXPIRE', KEYS[2], 604800)
   redis.call('SADD', KEYS[3], ARGV[3])

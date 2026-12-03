@@ -56,6 +56,10 @@ func main() {
 		Auth: verifier, Limiter: &gateway.Limiter{R: redis}, Redis: redis,
 		Video: clients.Video("gateway"), Interaction: clients.Interaction("gateway"), Feed: clients.Feed("gateway"),
 		Events: eventsWriter,
+		Shed:   obs.Counter("requests_shed_total", "Requests rejected by gateway admission control").WithLabelValues(),
+	}
+	if n := config.Int("MAX_INFLIGHT", 512); n > 0 {
+		g.Inflight = make(chan struct{}, n)
 	}
 	tracer, tracingCfg := htracing.NewServerTracer()
 	h := server.Default(

@@ -20,9 +20,9 @@ func New() redis.UniversalClient {
 		DialTimeout:     2 * time.Second,
 		ReadTimeout:     config.Duration("REDIS_READ_TIMEOUT", time.Second),
 		WriteTimeout:    time.Second,
-		PoolSize:        config.Int("REDIS_POOL", 16*runtime.GOMAXPROCS(0)),
-		MinIdleConns:    8,
-		PoolTimeout:     2 * time.Second,
+		PoolSize:        config.Int("REDIS_POOL", 8*runtime.GOMAXPROCS(0)),
+		MinIdleConns:    config.Int("REDIS_MIN_IDLE", 4*runtime.GOMAXPROCS(0)),
+		PoolTimeout:     time.Second,
 		ConnMaxIdleTime: 10 * time.Minute,
 		MaxRetries:      1,
 	})

@@ -285,7 +285,7 @@ func (s *Streamer) applyEvents(ctx context.Context, evs []events.ClientEvent) er
 	for i, ev := range evs {
 		ids[i] = ev.EventID
 	}
-	fresh, err := s.Store.SeenOnce(ctx, "evt:c:", ids, 48*time.Hour) // duplicates: client retries, redelivery
+	fresh, err := s.Store.SeenOnce(ctx, "evt:c:", ids, 6*time.Hour) // duplicates: client retries, redelivery
 	if err != nil {
 		return err
 	}

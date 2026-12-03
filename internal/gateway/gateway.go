@@ -38,6 +38,10 @@ type EventSink interface {
 }
 
 type Gateway struct {
+	// Inflight caps concurrent requests (nil = unlimited). When full, requests are shed at
+	// once: queueing past the client's timeout only converts overload into collapse.
+	Inflight    chan struct{}
+	Shed        interface{ Inc() }
 	Auth        *Verifier
 	Limiter     *Limiter
 	Redis       redis.UniversalClient
@@ -89,7 +93,7 @@ func respond(c *app.RequestContext, status int, body any, err error) {
 
 func (g *Gateway) Register(r *route.RouterGroup) {
 	read, write, upload := g.limit("read"), g.limit("write"), g.limit("upload")
-	r.Use(g.requestID, g.authenticate)
+	r.Use(g.requestID, g.admit, g.authenticate)
 
 	r.GET("/feed", read, g.getFeed)
 	r.GET("/videos/:id/playback", read, g.playback)
@@ -112,6 +116,24 @@ func (g *Gateway) Register(r *route.RouterGroup) {
 	auth.POST("/uploads/:id/parts", write, g.signParts)
 	auth.POST("/uploads/:id/complete", write, g.completeUpload)
 	auth.DELETE("/uploads/:id", write, g.abortUpload)
+}
+
+func (g *Gateway) admit(ctx context.Context, c *app.RequestContext) {
+	if g.Inflight == nil {
+		c.Next(ctx)
+		return
+	}
+	select {
+	case g.Inflight <- struct{}{}:
+		defer func() { <-g.Inflight }()
+		c.Next(ctx)
+	default:
+		if g.Shed != nil {
+			g.Shed.Inc()
+		}
+		c.Response.Header.Set("Retry-After", "1")
+		fail(c, http.StatusServiceUnavailable, "overloaded", "Busy right now. Try again in a moment.")
+	}
 }
 
 func (g *Gateway) requestID(ctx context.Context, c *app.RequestContext) {

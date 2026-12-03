@@ -1,0 +1,10 @@
+== 50 rps (open loop, 3 min)
+min  req/s   p50     p95     p99     err%   fav-topic%  complete%  like%
+  1      50  14.2ms  218.9ms  602ms    0.00       28.3       27.3    3.4
+  2      50  26.5ms  241.1ms  358.8ms   0.00       31.4       28.9    3.3
+  3      50  10.4ms  93.5ms  279.1ms   0.00       35.4       31.1    3.6
+== 80 rps (open loop, 3 min)
+min  req/s   p50     p95     p99     err%   fav-topic%  complete%  like%
+  1      80  167.3ms  592.1ms  795.6ms   0.00       28.6       27.7    3.2
+  2      80  144.1ms  566.3ms  865.1ms   0.00       33.6       30.4    3.6
+  3      80  205ms   561ms   733.1ms   0.00       36.9       32.1    3.8

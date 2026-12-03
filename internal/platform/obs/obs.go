@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/cloudwego/kitex/client"
+	"github.com/cloudwego/kitex/pkg/connpool"
+	"github.com/cloudwego/kitex/pkg/limit"
 	"github.com/cloudwego/kitex/pkg/rpcinfo"
 	"github.com/cloudwego/kitex/pkg/stats"
 	"github.com/cloudwego/kitex/pkg/transmeta"
@@ -119,6 +121,12 @@ func KitexServer(service, addr string) []server.Option {
 		server.WithSuite(ktracing.NewServerSuite()),
 		server.WithTracer(kprom.NewServerTracer("", "", kprom.WithDisableServer(true), kprom.WithRegistry(Registry))),
 		server.WithExitWaitTime(5 * time.Second),
+		// Admission control: beyond these limits Kitex rejects immediately (overload error)
+		// instead of queueing work it cannot finish within the caller's deadline.
+		server.WithLimit(&limit.Option{
+			MaxConnections: config.Int("RPC_MAX_CONNECTIONS", 4096),
+			MaxQPS:         config.Int("RPC_MAX_QPS", 0),
+		}),
 	}
 }
 
@@ -148,6 +156,15 @@ func KitexClient(caller, target, hostPorts string) []client.Option {
 		client.WithTracer(clientTracer()),
 		client.WithRPCTimeout(config.Duration("RPC_TIMEOUT", 3*time.Second)),
 		client.WithConnectTimeout(500 * time.Millisecond),
+		// Kitex's default long pool keeps 10 idle connections per address. At ~4 concurrent
+		// RPCs per feed request that forced a fresh dial (and DNS lookup) on most calls under
+		// load, which surfaced as "get connection error: dial/lookup" storms. Keep a warm pool.
+		client.WithLongConnection(connpool.IdleConfig{
+			MinIdlePerAddress: config.Int("RPC_MIN_IDLE", 8),
+			MaxIdlePerAddress: config.Int("RPC_MAX_IDLE", 256),
+			MaxIdleGlobal:     4096,
+			MaxIdleTimeout:    2 * time.Minute,
+		}),
 	}
 }
 
