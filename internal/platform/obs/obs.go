@@ -148,7 +148,7 @@ func clientTracer() stats.Tracer {
 // which know whether an operation is idempotent.
 func KitexClient(caller, target, hostPorts string) []client.Option {
 	return []client.Option{
-		client.WithHostPorts(hostPorts),
+		client.WithResolver(newTCPResolver(hostPorts)),
 		client.WithClientBasicInfo(&rpcinfo.EndpointBasicInfo{ServiceName: caller}),
 		client.WithTransportProtocol(transport.TTHeader),
 		client.WithMetaHandler(transmeta.ClientTTHeaderHandler),
