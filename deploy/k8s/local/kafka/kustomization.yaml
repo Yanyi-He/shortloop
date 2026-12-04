@@ -1,0 +1,9 @@
+# Kafka on Kubernetes the way most teams run it themselves: the Strimzi operator watches
+# these custom resources and turns them into broker pods, services and topics. Install the
+# operator first (make kind-operators); these resources go in its namespace.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: kafka
+resources:
+  - kafka.yaml
+  - topics.yaml

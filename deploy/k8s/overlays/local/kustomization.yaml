@@ -1,0 +1,98 @@
+# The production manifests (../../base) on a three-node kind cluster, with in-cluster
+# dependencies from deploy/k8s/local. Only sizing, endpoints, images and local-only secrets
+# change; probes, security contexts, network policies, HPAs, PDBs and the KEDA scaler are the
+# production ones. Run it with `make kind` (see the Makefile) or follow the lab guide.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+  - namespace.yaml
+
+# Images built locally and loaded into the kind nodes (make kind-images).
+images:
+  - {name: ghcr.io/yanyi-he/shortloop-service, newName: shortloop-service, newTag: dev}
+  - {name: ghcr.io/yanyi-he/shortloop-worker, newName: shortloop-worker, newTag: dev}
+
+# One replica each to fit a 4-core machine; the HPAs below may scale them back up.
+replicas:
+  - {name: gateway, count: 1}
+  - {name: video, count: 1}
+  - {name: interaction, count: 1}
+  - {name: feed, count: 1}
+  - {name: streamer-core, count: 1}
+
+patches:
+  # Dependencies: in-cluster services in the infra and kafka namespaces.
+  - target: {kind: ConfigMap, name: shortloop-config}
+    patch: |-
+      apiVersion: v1
+      kind: ConfigMap
+      metadata: {name: shortloop-config}
+      data:
+        MYSQL_ADDR: mysql.infra.svc:3306
+        REDIS_ADDRS: redis.infra.svc:6379
+        KAFKA_BROKERS: kafka-kafka-bootstrap.kafka.svc:9092
+        KAFKA_PARTITIONS: "6"
+        KAFKA_REPLICATION: "1"
+        S3_ENDPOINT: http://objects.infra.svc:9000
+        # Presigned URLs must be reachable from the client: port-forward objects to 19000.
+        S3_PUBLIC_ENDPOINT: http://localhost:19000
+        S3_BUCKET: shortloop
+        S3_CREATE_BUCKET: "true"
+        OTEL_EXPORTER_OTLP_ENDPOINT: ""
+  # Local-only values that match deploy/k8s/local/infra and the smoke test defaults. Never
+  # use these anywhere reachable from the internet.
+  - target: {kind: Secret, name: shortloop-secrets}
+    patch: |-
+      apiVersion: v1
+      kind: Secret
+      metadata: {name: shortloop-secrets}
+      stringData:
+        MYSQL_USER: shortloop
+        MYSQL_PASSWORD: shortloop-dev
+        S3_ACCESS_KEY: shortloop-local
+        S3_SECRET_KEY: shortloop-local-secret
+        CURSOR_SECRET: local-cursor-secret-change-me-in-production
+        AUTH_HS256_SECRET: local-only-shortloop-delegation-secret-32b
+  # Smaller requests so every pod schedules on a 4-core machine.
+  - target: {kind: Deployment}
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests
+        value: {cpu: 50m, memory: 64Mi}
+  - target: {kind: HorizontalPodAutoscaler}
+    patch: |-
+      - {op: replace, path: /spec/minReplicas, value: 1}
+      - {op: replace, path: /spec/maxReplicas, value: 3}
+  # Worker: H.264 only (x265 is slow on shared CPUs) and scratch space on disk, not in memory.
+  - target: {kind: Deployment, name: worker}
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: worker}
+      spec:
+        template:
+          spec:
+            containers:
+              - name: worker
+                env:
+                  - {name: WORKER_HEVC, value: "false"}
+                  - {name: WORKER_CONCURRENCY, value: "1"}
+                resources:
+                  requests: {cpu: 250m, memory: 256Mi}
+                  limits: {cpu: "2", memory: 1536Mi, ephemeral-storage: 2Gi}
+            volumes:
+              - name: work
+                emptyDir: {medium: "", sizeLimit: 1Gi}
+  # KEDA runs in its own namespace, so the broker address must be fully qualified.
+  - target: {kind: ScaledObject, name: worker}
+    patch: |-
+      - {op: replace, path: /spec/triggers/0/metadata/bootstrapServers, value: kafka-kafka-bootstrap.kafka.svc:9092}
+      - {op: replace, path: /spec/maxReplicaCount, value: 3}
+  # No ingress controller in the lab: reach the gateway with kubectl port-forward.
+  - target: {kind: Ingress, name: shortloop}
+    patch: |-
+      $patch: delete
+      apiVersion: networking.k8s.io/v1
+      kind: Ingress
+      metadata: {name: shortloop}
