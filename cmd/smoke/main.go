@@ -240,12 +240,20 @@ func main() {
 	done()
 	fmt.Printf("    experiment %s, request %s\n", f.Experiment, f.RequestID)
 
-	done = step("seen filter: the same video is not served twice")
+	// A seen video may come back only as a "replay" backfill (when unseen candidates run out,
+	// e.g. this one-video catalogue in CI), and replays always rank after every unseen video.
+	done = step("seen filter: a seen video returns only as a replay, after unseen ones")
 	var f2 feedResp
 	do(call{"GET", "/feed?mode=recommend&limit=20", viewer, nil, nil}, 200, &f2)
+	replaying := false
 	for _, it := range f2.Items {
-		if it.Video.ID == up.VideoID {
-			log.Fatal("seen video served again")
+		if it.Video.ID == up.VideoID && it.Source != "replay" {
+			log.Fatalf("seen video served again as %q, not as a replay", it.Source)
+		}
+		if it.Source == "replay" {
+			replaying = true
+		} else if replaying {
+			log.Fatalf("unseen video %s ranked after a replay", it.Video.ID)
 		}
 	}
 	done()
