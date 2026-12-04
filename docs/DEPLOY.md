@@ -45,6 +45,25 @@ HS256 with a dedicated 32-byte secret (`AUTH_HS256_SECRET`) or RS256 with a publ
 3. Object storage CORS must allow the COAN origin for `PUT` (part uploads, expose `ETag`) and
    `GET`/`HEAD` (playback): `CORS_ORIGINS=https://coan.example` for the local stack.
 
+## Local Kubernetes (kind)
+
+The production manifests on a three-node kind cluster (two worker nodes in different zones),
+with in-cluster dependencies: Kafka through the Strimzi operator (`deploy/k8s/local/kafka`,
+topics as `KafkaTopic` resources), MySQL, Redis and SeaweedFS as StatefulSets
+(`deploy/k8s/local/infra`), plus KEDA and metrics-server. The overlay
+`deploy/k8s/overlays/local` changes only sizing, endpoints, images and local-only secrets;
+probes, security contexts, NetworkPolicies (enforced by kind's CNI), HPAs, PDBs and the KEDA
+scaler are the production ones. CI runs this on every push (`e2e-k8s`).
+
+```bash
+make kind         # cluster, operators, dependencies, images, app (needs ~4 cores / 16 GB)
+make kind-smoke   # the end-to-end smoke test through port-forwards
+make kind-down
+```
+
+`.devcontainer/` sets up a GitHub Codespace (pick the 4-core machine) with Go, Docker,
+kubectl and kind.
+
 ## Production (Kubernetes)
 
 Manifests: `deploy/k8s/base` (Kustomize), overlay `deploy/k8s/overlays/production`.

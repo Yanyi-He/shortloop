@@ -1,0 +1,82 @@
+# The six topics, declared as resources the Strimzi topic operator reconciles. The streamer
+# also creates missing topics at startup (mq.EnsureTopics); these exist first, so it finds them.
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: sl-video-jobs-v1
+  labels:
+    strimzi.io/cluster: kafka
+spec:
+  topicName: sl.video.jobs.v1
+  partitions: 6
+  replicas: 1
+  config:
+    retention.ms: "604800000"
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: sl-video-lifecycle-v1
+  labels:
+    strimzi.io/cluster: kafka
+spec:
+  topicName: sl.video.lifecycle.v1
+  partitions: 6
+  replicas: 1
+  config:
+    retention.ms: "604800000"
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: sl-video-deadletter-v1
+  labels:
+    strimzi.io/cluster: kafka
+spec:
+  topicName: sl.video.deadletter.v1
+  partitions: 6
+  replicas: 1
+  config:
+    retention.ms: "604800000"
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: sl-interaction-v1
+  labels:
+    strimzi.io/cluster: kafka
+spec:
+  topicName: sl.interaction.v1
+  partitions: 6
+  replicas: 1
+  config:
+    retention.ms: "604800000"
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: sl-client-events-v1
+  labels:
+    strimzi.io/cluster: kafka
+spec:
+  topicName: sl.client.events.v1
+  partitions: 6
+  replicas: 1
+  config:
+    retention.ms: "21600000"
+    retention.bytes: "268435456"
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: sl-feed-impressions-v1
+  labels:
+    strimzi.io/cluster: kafka
+spec:
+  topicName: sl.feed.impressions.v1
+  partitions: 6
+  replicas: 1
+  config:
+    retention.ms: "21600000"
+    retention.bytes: "268435456"

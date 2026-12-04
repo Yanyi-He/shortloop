@@ -16,7 +16,10 @@ jobs:
       - run: go vet ./... && go vet -tags integration ./...
       - run: go test -race -count=1 ./...
       - name: manifests render
-        run: kubectl kustomize deploy/k8s/overlays/production > /dev/null
+        run: |
+          for k in deploy/k8s/overlays/production deploy/k8s/overlays/local deploy/k8s/local/infra deploy/k8s/local/kafka; do
+            kubectl kustomize "$k" > /dev/null
+          done
 
   integration:
     runs-on: ubuntu-latest
@@ -38,3 +41,36 @@ jobs:
       - run: make smoke
       - if: failure()
         run: docker compose -f deploy/compose.yaml logs --tail 200
+
+  # The production manifests on a three-node kind cluster: Strimzi-managed Kafka, KEDA,
+  # metrics-server, in-cluster MySQL/Redis/object storage, NetworkPolicy enforced. Then the
+  # same smoke test as above, through port-forwards.
+  e2e-k8s:
+    runs-on: ubuntu-latest
+    needs: [unit]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod}
+      - uses: helm/kind-action@v1.15.2
+        with:
+          version: v0.33.0
+          cluster_name: shortloop
+          config: deploy/k8s/local/kind.yaml
+      - run: make kind-operators
+      - run: make kind-infra
+      - run: make kind-images
+      - run: make kind-deploy
+      - run: make kind-smoke
+      - name: diagnostics
+        if: failure()
+        run: |
+          kubectl get nodes -o wide
+          kubectl get pods -A -o wide
+          kubectl get events -A --sort-by=.lastTimestamp | tail -80
+          kubectl -n kafka get kafka,kafkanodepool,kafkatopic || true
+          for d in gateway video interaction feed streamer-core trainer worker; do
+            echo "== $d"; kubectl -n shortloop logs deploy/$d --tail=80 || true
+          done
+          kubectl -n shortloop describe pods | tail -150
