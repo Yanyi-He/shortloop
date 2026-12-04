@@ -44,4 +44,8 @@ func (r *tcpResolver) Diff(key string, prev, next discovery.Result) (discovery.C
 	return discovery.DefaultDiff(key, prev, next)
 }
 
-func (r *tcpResolver) Name() string { return "static-tcp" }
+// Name must be unique per target: Kitex caches one balancer factory per resolver name and
+// reuses its resolver for every client with that name, so a shared name would route every
+// client to the first target registered (WithHostPorts names its resolver after its targets
+// for the same reason).
+func (r *tcpResolver) Name() string { return "static-tcp:" + r.desc }
