@@ -48,7 +48,8 @@ spec:
   triggers:
     - type: kafka
       metadata:
-        bootstrapServers: kafka-bootstrap:9092
+        # Fully qualified: the KEDA operator resolves this from its own namespace.
+        bootstrapServers: kafka-bootstrap.shortloop.svc:9092
         consumerGroup: sl-workers
         topic: sl.video.jobs.v1
         lagThreshold: "4"

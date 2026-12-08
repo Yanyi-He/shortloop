@@ -1,0 +1,12 @@
+# Local three-node cluster for the Kubernetes lab and CI (kind v0.33+). Two workers in
+# different "zones" so topology spread, PodDisruptionBudgets and node drains behave as they
+# would on a real multi-zone cluster. kind's default CNI enforces NetworkPolicy (v0.24+).
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: shortloop
+nodes:
+  - role: control-plane
+  - role: worker
+    labels: {topology.kubernetes.io/zone: zone-a}
+  - role: worker
+    labels: {topology.kubernetes.io/zone: zone-b}

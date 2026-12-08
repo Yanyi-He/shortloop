@@ -1,0 +1,17 @@
+{
+  // Cloud workstation for the Kubernetes lab (GitHub Codespaces or any Dev Containers host).
+  // Pick the 4-core machine: kind runs three Kubernetes nodes plus Kafka, MySQL, Redis and
+  // the services inside it. Stop the codespace when you are done; it counts core hours.
+  "name": "shortloop-k8s-lab",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
+  "features": {
+    "ghcr.io/devcontainers/features/go:1": {"version": "1.26"},
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {},
+    "ghcr.io/devcontainers/features/kubectl-helm-minikube:1": {"minikube": "none"}
+  },
+  "hostRequirements": {"cpus": 4, "memory": "16gb", "storage": "32gb"},
+  "postCreateCommand": "go install sigs.k8s.io/kind@v0.33.0 && go mod download",
+  "customizations": {
+    "vscode": {"extensions": ["golang.go", "ms-kubernetes-tools.vscode-kubernetes-tools"]}
+  }
+}
